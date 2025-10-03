@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mecha 3D: Combate Estelar</title>
+    <!-- Incluye Tailwind CSS para estilos base de la interfaz -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Incluye la librería Three.js para renderizado 3D -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        /* Estilos personalizados para un look futurista */
+        body {
+            overflow: hidden;
+            background-color: #0d1117; /* Fondo oscuro */
+            font-family: 'Inter', sans-serif;
+        }
+        #game-info {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            padding: 1rem;
+            color: #4ade80; /* Color neón verde */
+            z-index: 10;
+            background: rgba(0, 0, 0, 0.5);
+            backdrop-filter: blur(5px);
+            border-bottom: 2px solid #10b981;
+            font-weight: bold;
+        }
+        canvas {
+            display: block;
+        }
+        .controls-text {
+            color: #93c5fd; /* Azul claro */
+            margin-top: 0.5rem;
+            font-size: 0.875rem;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Panel de Información y Controles (Overlay) -->
+    <div id="game-info" class="flex flex-col md:flex-row justify-between items-start md:items-center">
+        <h1 class="text-xl md:text-2xl text-white">PROYECTO MECHA - $BETA$</h1>
+        <div class="controls-text text-right mt-2 md:mt-0">
+            <p>Movimiento: $\leftarrow \uparrow \downarrow \rightarrow$ (Flechas)</p>
+            <p>Disparar: Tecla $\text{Z}$</p>
+            <p id="shoot-status">Estado: Listo</p>
+        </div>
+    </div>
+
+    <!-- El canvas de Three.js se adjuntará aquí -->
+    <div id="container"></div>
+
+    <script>
+        // --- Variables Globales ---
+        let scene, camera, renderer;
+        let mecha, floor;
+        const bullets = [];
+        const clock = new THREE.Clock();
+
+        // Control de Movimiento
+        const keyState = {
+            ArrowUp: false,
+            ArrowDown: false,
+            ArrowLeft: false,
+            ArrowRight: false,
+            z: false
+        };
+        const MECHA_SPEED = 0.5;
+        const MECHA_ROTATION_SPEED = 0.05;
+        const BULLET_SPEED = 2;
+        const SHOOT_COOLDOWN = 0.3; // Segundos entre disparos
+        let lastShootTime = 0;
+
+        // --- Inicialización de la Escena 3D ---
+        function init() {
+            // 1. Escena
+            scene = new THREE.Scene();
+            scene.fog = new THREE.Fog(0x0d1117, 1, 100); // Niebla para atmósfera
+
+            // 2. Cámara (PerspectiveCamera)
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            // Posicionamos la cámara ligeramente por encima y mirando hacia el mecha
+            camera.position.set(0, 15, 15);
+            camera.lookAt(0, 0, 0);
+
+            // 3. Renderizador (WebGLRenderer)
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setClearColor(0x0d1117);
+            document.getElementById('container').appendChild(renderer.domElement);
+
+            // 4. Luces
+            // Luz ambiental suave
+            const ambientLight = new THREE.AmbientLight(0x404040, 3); // Luz suave y verde-azul
+            scene.add(ambientLight);
+
+            // Luz direccional principal
+            const directionalLight = new THREE.DirectionalLight(0x00ffff, 4);
+            directionalLight.position.set(10, 20, 10);
+            scene.add(directionalLight);
+
+            // 5. Crear el Mecha del Jugador
+            mecha = createMecha();
+            mecha.position.y = 1; // Elevado del suelo
+            scene.add(mecha);
+
+            // 6. Crear el Suelo
+            createFloor();
+
+            // 7. Eventos
+            setupEventListeners();
+            
+            // 8. Iniciar el ciclo de animación
+            animate();
+        }
+
+        // --- Modelado del Mecha (Simplificado) ---
+        function createMecha() {
+            const mechaGroup = new THREE.Group();
+            const mechaMaterial = new THREE.MeshPhongMaterial({ color: 0x0077ff, specular: 0x111111, shininess: 30 }); // Azul neón
+
+            // Cuerpo principal (Torso)
+            const torsoGeometry = new THREE.BoxGeometry(1.5, 2, 1);
+            const torso = new THREE.Mesh(torsoGeometry, mechaMaterial);
+            torso.position.y = 1.5;
+            mechaGroup.add(torso);
+
+            // Cabeza (pequeña caja)
+            const headGeometry = new THREE.BoxGeometry(0.8, 0.5, 0.5);
+            const headMaterial = new THREE.MeshPhongMaterial({ color: 0xcc0000 }); // Rojo para el visor
+            const head = new THREE.Mesh(headGeometry, headMaterial);
+            head.position.set(0, 2.8, 0);
+            mechaGroup.add(head);
+
+            // Brazos (simples cilindros)
+            const armGeometry = new THREE.CylinderGeometry(0.2, 0.2, 1.5, 8);
+            const armMaterial = new THREE.MeshPhongMaterial({ color: 0xaaaaaa });
+
+            const leftArm = new THREE.Mesh(armGeometry, armMaterial);
+            leftArm.position.set(-1, 1.5, 0);
+            leftArm.rotation.z = Math.PI / 4;
+            mechaGroup.add(leftArm);
+
+            const rightArm = new THREE.Mesh(armGeometry, armMaterial);
+            rightArm.position.set(1, 1.5, 0);
+            rightArm.rotation.z = -Math.PI / 4;
+            mechaGroup.add(rightArm);
+
+            return mechaGroup;
+        }
+
+        // --- Creación del Proyectil (Bala) ---
+        function createBullet() {
+            const geometry = new THREE.SphereGeometry(0.1, 8, 8);
+            const material = new THREE.MeshBasicMaterial({ color: 0xff4444, emissive: 0xff4444 }); // Rojo brillante
+            const bullet = new THREE.Mesh(geometry, material);
+
+            // Posicionar la bala delante del mecha y orientada en su dirección
+            const bulletOffset = new THREE.Vector3(0, 0, 1.5);
+            bulletOffset.applyQuaternion(mecha.quaternion);
+            bullet.position.copy(mecha.position).add(bulletOffset);
+
+            // Almacenar la dirección de movimiento de la bala
+            bullet.velocity = new THREE.Vector3(0, 0, -BULLET_SPEED);
+            bullet.velocity.applyQuaternion(mecha.quaternion);
+
+            scene.add(bullet);
+            bullets.push(bullet);
+        }
+
+        // --- Creación del Suelo ---
+        function createFloor() {
+            const geometry = new THREE.PlaneGeometry(200, 200);
+            // Material con textura de rejilla o metal oscuro
+            const material = new THREE.MeshPhongMaterial({
+                color: 0x223344,
+                side: THREE.DoubleSide,
+                shininess: 10
+            });
+            floor = new THREE.Mesh(geometry, material);
+            floor.rotation.x = Math.PI / 2; // Rotar para que sea el suelo
+            scene.add(floor);
+        }
+
+        // --- Gestión de Eventos del Teclado ---
+        function setupEventListeners() {
+            window.addEventListener('keydown', (event) => {
+                const key = event.key;
+                if (keyState.hasOwnProperty(key)) {
+                    keyState[key] = true;
+                    // Prevenir scroll en la página al usar flechas
+                    if (key.startsWith('Arrow')) {
+                        event.preventDefault();
+                    }
+                }
+                // Disparo (Tecla 'Z')
+                if (key.toLowerCase() === 'z') {
+                    shoot();
+                }
+            });
+
+            window.addEventListener('keyup', (event) => {
+                const key = event.key;
+                if (keyState.hasOwnProperty(key)) {
+                    keyState[key] = false;
+                }
+            });
+
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        // --- Función de Disparo ---
+        function shoot() {
+            const currentTime = clock.getElapsedTime();
+            const shootStatusElement = document.getElementById('shoot-status');
+
+            if (currentTime - lastShootTime > SHOOT_COOLDOWN) {
+                createBullet();
+                lastShootTime = currentTime;
+                shootStatusElement.textContent = 'Estado: Fuego!';
+                setTimeout(() => {
+                    shootStatusElement.textContent = 'Estado: Listo';
+                }, 100);
+            } else {
+                shootStatusElement.textContent = 'Estado: Recargando...';
+            }
+        }
+
+        // --- Lógica del Juego y Actualización de Posiciones ---
+        function updateGame(delta) {
+            // 1. Movimiento y Rotación del Mecha
+            if (keyState.ArrowUp || keyState.ArrowDown || keyState.ArrowLeft || keyState.ArrowRight) {
+                // Rotación (Izquierda/Derecha)
+                if (keyState.ArrowLeft) {
+                    mecha.rotation.y += MECHA_ROTATION_SPEED;
+                }
+                if (keyState.ArrowRight) {
+                    mecha.rotation.y -= MECHA_ROTATION_SPEED;
+                }
+
+                // Movimiento (Adelante/Atrás)
+                const moveVector = new THREE.Vector3(0, 0, -MECHA_SPEED * delta * 60);
+                moveVector.applyQuaternion(mecha.quaternion);
+
+                if (keyState.ArrowUp) {
+                    mecha.position.add(moveVector);
+                }
+                if (keyState.ArrowDown) {
+                    mecha.position.sub(moveVector);
+                }
+            }
+
+            // 2. Mover Proyectiles
+            for (let i = bullets.length - 1; i >= 0; i--) {
+                const bullet = bullets[i];
+                // Mueve la bala en su vector de velocidad
+                bullet.position.add(bullet.velocity.clone().multiplyScalar(delta * 60));
+
+                // Si la bala está demasiado lejos, la removemos para liberar memoria
+                if (bullet.position.length() > 100) {
+                    scene.remove(bullet);
+                    bullets.splice(i, 1);
+                }
+            }
+
+            // 3. La cámara sigue al mecha desde atrás y arriba
+            const cameraOffset = new THREE.Vector3(0, 5, 8); // Distancia detrás y arriba
+            cameraOffset.applyQuaternion(mecha.quaternion);
+
+            camera.position.copy(mecha.position).add(cameraOffset);
+            camera.lookAt(mecha.position.x, mecha.position.y + 1, mecha.position.z);
+        }
+
+        // --- Ciclo de Animación Principal (Game Loop) ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const delta = clock.getDelta(); // Tiempo transcurrido desde el último frame
+            updateGame(delta);
+
+            renderer.render(scene, camera);
+        }
+
+        // --- Gestión de Redimensionamiento de Ventana ---
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // Inicia el juego al cargar la ventana
+        window.onload = init;
+    </script>
+
+</body>
+</html>
+
